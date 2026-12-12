@@ -104,6 +104,7 @@ fn main() {
         process::exit(1);
     }
     match args[0].as_str() {
+        "frame-export" => cmd_frame_export(&args[1..]),
         "play" => cmd_play(&args[1..]),
         "host-capture-index" => cmd_host_capture_index(&args[1..]),
         "map-check" => cmd_map_check(&args[1..]),
@@ -137,6 +138,7 @@ fn usage() {
     println!("Usage: refwork-verify <SUBCOMMAND> [OPTIONS]");
     println!();
     println!("Subcommands:");
+    println!("  frame-export --rom <file> --map <yaml> --padlog <padlog> --out <rows.jsonl> [--frames <n>]");
     println!();
     println!("  play --rom <file> --script <run.padlog>");
     println!("       [--map <feature-map.yaml>]");
@@ -2001,4 +2003,63 @@ fn load_text(path: &PathBuf) -> String {
         eprintln!("error: cannot read '{}': {}", path.display(), e);
         process::exit(1);
     })
+}
+
+fn cmd_frame_export(args: &[String]) {
+    use refwork_verify::frame_export::{export_frames, ExportError, FrameExportOptions};
+    use std::{collections::BTreeMap, io::Write};
+    let run = || -> Result<(), ExportError> {
+        let usage = || ExportError {
+            code: 2,
+            message: "invalid frame-export arguments".into(),
+        };
+        if args == ["--help"] || args == ["-h"] {
+            println!("refwork-verify frame-export --rom <file> --map <yaml> --padlog <padlog> --out <rows.jsonl> [--frames <n>]");
+            return Ok(());
+        }
+        let mut flags = BTreeMap::new();
+        let mut it = args.iter();
+        while let Some(flag) = it.next() {
+            if !["--rom", "--map", "--padlog", "--out", "--frames"].contains(&flag.as_str()) {
+                return Err(usage());
+            }
+            let value = it
+                .next()
+                .filter(|v| !v.starts_with("--"))
+                .ok_or_else(usage)?;
+            if flags.insert(flag.as_str(), value).is_some() {
+                return Err(usage());
+            }
+        }
+        let required = |name| flags.get(name).map(PathBuf::from).ok_or_else(usage);
+        let summary = export_frames(&FrameExportOptions {
+            rom: required("--rom")?,
+            map: required("--map")?,
+            padlog: required("--padlog")?,
+            out: required("--out")?,
+            frames: flags
+                .get("--frames")
+                .map(|v| v.parse())
+                .transpose()
+                .map_err(|_| usage())?
+                .unwrap_or(0),
+        })?;
+        let mut stdout = std::io::stdout().lock();
+        serde_json::to_writer(&mut stdout, &summary).map_err(|_| ExportError {
+            code: 1,
+            message: "summary I/O error".into(),
+        })?;
+        stdout
+            .write_all(b"\n")
+            .and_then(|()| stdout.flush())
+            .map_err(|_| ExportError {
+                code: 1,
+                message: "summary I/O error".into(),
+            })?;
+        Ok(())
+    };
+    if let Err(error) = run() {
+        eprintln!("frame-export: {error}");
+        process::exit(error.code);
+    }
 }

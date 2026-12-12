@@ -1,0 +1,70 @@
+[
+  {
+    "canonical": "94c1fd71cf01d6ad1f4963cc781a882bcdc04feb4ef141096678c593ae5a5907",
+    "layout": "4bdc8b598138c1f889d06646e8c9f03026c7d8810d610a8950d3d3f4faf9798e",
+    "name": "base"
+  },
+  {
+    "canonical": "e21ad0d9cb0a3fd5030d821d2ce61741c9d27af6e671d9ee3e50340b7bfa1935",
+    "layout": "f90b2c7d20e617bba77fb5be7eb70be2b927f9bce3ca2bb068f7dd1e24e2213c",
+    "name": "feature_order"
+  },
+  {
+    "canonical": "673d343928ff9e2597442709f408acd879be2cee1cf3fcbdec81a0add9e64476",
+    "layout": "c6c32075373ee6295817513e7c7506584aa2839777ebadf5a58a176c7cb02993",
+    "name": "region_order"
+  },
+  {
+    "canonical": "94c1fd71cf01d6ad1f4963cc781a882bcdc04feb4ef141096678c593ae5a5907",
+    "layout": "4bdc8b598138c1f889d06646e8c9f03026c7d8810d610a8950d3d3f4faf9798e",
+    "name": "volatile_change"
+  },
+  {
+    "canonical": "8c590071a56b105967f54011c887e0e9a705992fdd68d4d9e6cc1ba51b1dce1e",
+    "layout": "4bdc8b598138c1f889d06646e8c9f03026c7d8810d610a8950d3d3f4faf9798e",
+    "name": "masked_stable_change"
+  },
+  {
+    "canonical": "94c1fd71cf01d6ad1f4963cc781a882bcdc04feb4ef141096678c593ae5a5907",
+    "layout": "4bdc8b598138c1f889d06646e8c9f03026c7d8810d610a8950d3d3f4faf9798e",
+    "name": "metadata_bins"
+  },
+  {
+    "canonical": "94c1fd71cf01d6ad1f4963cc781a882bcdc04feb4ef141096678c593ae5a5907",
+    "layout": "4bdc8b598138c1f889d06646e8c9f03026c7d8810d610a8950d3d3f4faf9798e",
+    "name": "packing_order"
+  },
+  {
+    "canonical": "99aca3788046dbad1a4ac417aa5de10198d6cc40965cf6a0613cb4bf286d0833",
+    "layout": "465ee2252e034cab11b09168e68da2b247119d1c5df4584fd9c83500e40ed3e8",
+    "name": "unused_region"
+  },
+  {
+    "name": "duplicate_region",
+    "rejected": true
+  },
+  {
+    "name": "guard_overflow",
+    "rejected": true
+  },
+  {
+    "name": "guard_max",
+    "rejected": true
+  },
+  {
+    "name": "guard_hex",
+    "rejected": true
+  },
+  {
+    "name": "empty_layout",
+    "rejected": true
+  },
+  {
+    "name": "overlap_layout",
+    "rejected": true
+  },
+  {
+    "name": "uncovered_layout",
+    "rejected": true
+  }
+]
