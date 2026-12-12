@@ -1316,7 +1316,7 @@ impl Bus for SysBus {
                     0x420C => {
                         let newly = value & !self.hdmaen & !self.hdma_ended;
                         self.hdmaen = value;
-                        for ch_idx in 0..8usize {
+                        for (ch_idx, state) in self.hdma.state.iter_mut().enumerate() {
                             if newly & (1 << ch_idx) != 0 {
                                 // Never-inited channels carry the default
                                 // state (do_transfer=false), matching
@@ -1326,7 +1326,7 @@ impl Bus for SysBus {
                                 // active=true and keep their in-flight
                                 // do_transfer (repeat-mode resume) — only
                                 // `active` is ever touched here.
-                                self.hdma.state[ch_idx].active = true;
+                                state.active = true;
                             }
                         }
                     }

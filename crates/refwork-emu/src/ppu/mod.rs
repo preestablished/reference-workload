@@ -648,8 +648,8 @@ impl Ppu {
                 let mode = value & 0x07;
                 self.bg_mode = mode;
                 self.bg3_priority = (value & 0x08) != 0;
-                for i in 0..4 {
-                    self.bg_tile_size[i] = (value >> (4 + i)) & 1 != 0;
+                for (i, tile_size) in self.bg_tile_size.iter_mut().enumerate() {
+                    *tile_size = (value >> (4 + i)) & 1 != 0;
                 }
             }
 
