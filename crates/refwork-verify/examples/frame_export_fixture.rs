@@ -27,6 +27,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dir.join("feature-map.yaml"),
         serde_json::to_vec_pretty(&map)?,
     )?;
-    fs::write(dir.join("trace.padlog"), "padlog v1\n0x0000 * 6\n")?;
+    fs::write(dir.join("trace.padlog"), "padlog v1\n0000\n0000\n0000\n0000\n0000\n0000\n")?;
     Ok(())
 }
