@@ -40,6 +40,11 @@
     "name": "unused_region"
   },
   {
+    "canonical": "94c1fd71cf01d6ad1f4963cc781a882bcdc04feb4ef141096678c593ae5a5907",
+    "layout": "4bdc8b598138c1f889d06646e8c9f03026c7d8810d610a8950d3d3f4faf9798e",
+    "name": "signed_guard_boundary"
+  },
+  {
     "name": "duplicate_region",
     "rejected": true
   },

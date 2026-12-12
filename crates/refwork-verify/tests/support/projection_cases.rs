@@ -63,6 +63,15 @@ pub fn cases() -> Vec<Value> {
     let mut m = map.clone();
     m["regions"].as_array_mut().unwrap().pop();
     cases.push(make("unused_region", m, wram.clone(), layout.clone()));
+    let mut m = map.clone();
+    m["features"].as_array_mut().unwrap().last_mut().unwrap()["valid_when"]["value"] =
+        json!(i64::MIN);
+    cases.push(make(
+        "signed_guard_boundary",
+        m,
+        wram.clone(),
+        layout.clone(),
+    ));
     // Shared rejection cases; never hash an oracle map that failed compilation.
     let mut m = map.clone();
     m["regions"]

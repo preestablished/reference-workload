@@ -288,6 +288,9 @@ fn aliases_and_private_failures_preserve_inputs_and_old_output() {
         let mut m = base.clone();
         m["features"][0]["valid_when"] = json!({"feature":"constant","op":"eq","value":literal});
         add(m);
+        let mut offset_map = base.clone();
+        offset_map["features"][0]["offset"] = literal;
+        add(offset_map);
     }
     for (key, value) in [
         ("region", json!("unavailable")),
