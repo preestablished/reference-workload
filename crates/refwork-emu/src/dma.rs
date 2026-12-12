@@ -244,11 +244,8 @@ mod tests {
     #[test]
     fn hdma_state_default_inactive() {
         let h = Hdma::new();
-        for ch in 0..8 {
-            assert!(
-                !h.state[ch].active,
-                "HDMA ch {ch} should be inactive by default"
-            );
+        for (ch, state) in h.state.iter().enumerate() {
+            assert!(!state.active, "HDMA ch {ch} should be inactive by default");
         }
     }
 
