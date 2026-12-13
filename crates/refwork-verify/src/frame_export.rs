@@ -61,22 +61,22 @@ pub struct FrameExportSummaryV1 {
 }
 
 /// Reject aliases by resolved name and, on Unix, device/inode identity.
-pub fn reject_alias(out: &Path, inputs: &[&Path]) -> Result<(), ExportError> {
-    let resolved = if out.exists() {
-        if !fs::metadata(out).map_err(io_error)?.is_file() {
-            return Err(ExportError::input("invalid output"));
+fn reject_alias(out: &Path, inputs: &[&Path]) -> Result<(), ExportError> {
+    let metadata = match fs::metadata(out) {
+        Ok(m) if m.is_file() => Some(m),
+        Ok(_) => return Err(ExportError::input("invalid output")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(out).is_ok() {
+                return Err(ExportError::input("invalid output"));
+            }
+            None
         }
+        Err(e) => return Err(io_error(e)),
+    };
+    let resolved = if metadata.is_some() {
         out.canonicalize().map_err(io_error)?
     } else {
-        out.parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."))
-            .canonicalize()
-            .map_err(io_error)?
-            .join(
-                out.file_name()
-                    .ok_or_else(|| ExportError::input("invalid output"))?,
-            )
+        out.to_path_buf()
     };
     for input in inputs {
         if resolved == input.canonicalize().map_err(io_error)? {
@@ -85,7 +85,7 @@ pub fn reject_alias(out: &Path, inputs: &[&Path]) -> Result<(), ExportError> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if let Ok(a) = fs::metadata(out) {
+            if let Some(a) = &metadata {
                 let b = fs::metadata(input).map_err(io_error)?;
                 if a.dev() == b.dev() && a.ino() == b.ino() {
                     return Err(ExportError::input("output aliases input"));
@@ -95,12 +95,16 @@ pub fn reject_alias(out: &Path, inputs: &[&Path]) -> Result<(), ExportError> {
     }
     Ok(())
 }
-struct Temporary(Option<PathBuf>);
+struct Temporary {
+    dir: PathBuf,
+    file: Option<PathBuf>,
+}
 impl Drop for Temporary {
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
+        if let Some(path) = &self.file {
             let _ = fs::remove_file(path);
         }
+        let _ = fs::remove_dir(&self.dir);
     }
 }
 
@@ -136,10 +140,8 @@ pub fn export_frames(options: &FrameExportOptions) -> Result<FrameExportSummaryV
     let regions = ScopedRegionBuffers {
         wram: &mut wram,
         vram: &mut vram,
-        sram: None,
     };
-    let mut core = ScopedCore::from_buffers(cart, regions)
-        .map_err(|_| ExportError::input("invalid cartridge"))?;
+    let mut core = ScopedCore::from_buffers(cart, regions);
     let total = if options.frames > 0 {
         options.frames
     } else {
@@ -149,30 +151,43 @@ pub fn export_frames(options: &FrameExportOptions) -> Result<FrameExportSummaryV
     let mut chain = [0; 32];
     let mut attempt = 0u64;
     let (mut temp, file) = loop {
-        let path = out.with_file_name(format!(
-            ".frame-export-{}-{attempt}.tmp",
+        let dir = out.with_file_name(format!(
+            ".frame-export-stage-{}-{attempt}",
             std::process::id()
         ));
-        if path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .zip(out.file_name().and_then(|s| s.to_str()))
-            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
         {
-            attempt = attempt.checked_add(1).ok_or_else(|| io_error(()))?;
-            continue;
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
         }
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => break (Temporary(Some(path)), file),
+        match builder.create(&dir) {
+            Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                attempt = attempt.checked_add(1).ok_or_else(|| io_error(()))?
+                attempt = attempt.checked_add(1).ok_or_else(|| io_error(()))?;
+                continue;
             }
             Err(e) => return Err(io_error(e)),
         }
+        let mut temp = Temporary { dir, file: None };
+        // A filesystem may equate distinct spellings. Never write rows into the destination entry.
+        if out.is_dir() {
+            attempt = attempt.checked_add(1).ok_or_else(|| io_error(()))?;
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temp.dir, fs::Permissions::from_mode(0o700)).map_err(io_error)?;
+        }
+        let path = temp.dir.join("rows.tmp");
+        temp.file = Some(path.clone());
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(io_error)?;
+        break (temp, file);
     };
     let mut writer = BufWriter::new(file);
     for frame in 0..total {
@@ -208,8 +223,8 @@ pub fn export_frames(options: &FrameExportOptions) -> Result<FrameExportSummaryV
     }
     writer.flush().map_err(io_error)?;
     writer.get_ref().sync_all().map_err(io_error)?;
-    fs::rename(temp.0.as_ref().expect("temporary is armed"), &out).map_err(io_error)?;
-    temp.0 = None;
+    fs::rename(temp.file.as_ref().expect("temporary is armed"), &out).map_err(io_error)?;
+    temp.file = None;
     Ok(FrameExportSummaryV1 {
         schema_version: 1,
         frames: total,

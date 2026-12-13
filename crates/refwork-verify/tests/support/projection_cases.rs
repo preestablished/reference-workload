@@ -64,8 +64,12 @@ pub fn cases() -> Vec<Value> {
     m["regions"].as_array_mut().unwrap().pop();
     cases.push(make("unused_region", m, wram.clone(), layout.clone()));
     let mut m = map.clone();
-    m["features"].as_array_mut().unwrap().last_mut().unwrap()["valid_when"]["value"] =
-        json!(i64::MIN);
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "masked")
+        .unwrap()["valid_when"]["value"] = json!(i64::MIN);
     cases.push(make(
         "signed_guard_boundary",
         m,
@@ -86,9 +90,14 @@ pub fn cases() -> Vec<Value> {
         ("guard_max", "18446744073709551615"),
         ("guard_hex", "\"0x8000000000000000\""),
     ] {
-        let text = serde_json::to_string(&map)
+        let mut m = map.clone();
+        m["features"]
+            .as_array_mut()
             .unwrap()
-            .replace("\"value\":0", &format!("\"value\":{literal}"));
+            .iter_mut()
+            .find(|f| f["name"] == "masked")
+            .unwrap()["valid_when"]["value"] = serde_json::from_str(literal).unwrap();
+        let text = serde_json::to_string(&m).unwrap();
         cases.push(json!({"name":name,"yaml":text,"wram":wram,"layout":layout,"valid":false}));
     }
     for (name, bad) in [

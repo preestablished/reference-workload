@@ -67,9 +67,9 @@ acceptance of the state.
 
 Usage/map/padlog/cartridge validation exits 2. Runtime, decode and I/O failures
 exit 1 with sanitized diagnostics and no success summary. Output aliases to
-inputs (including links) are rejected. Rows stream to an adjacent exclusively
-created temporary file, flushed/synced before atomic rename; ordinary failure
-removes it and preserves any existing output. A crash orphan is not resumable.
+inputs (including links) are rejected. Rows stream to an exclusively created file inside an adjacent private
+staging directory, flushed/synced before atomic rename; ordinary failure
+removes the staging artifacts and preserves any existing output. A crash orphan is not resumable.
 If stdout fails after publication, the valid published rows remain.
 
 Retain the summary with the rows, bound by external file digests and row count.

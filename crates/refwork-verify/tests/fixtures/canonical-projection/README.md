@@ -20,6 +20,9 @@ cargo test --locked -p refwork-verify --test canonical_projection \
   differential_against_pinned_scorer -- --ignored --exact --nocapture
 ~~~
 
+EVIDENCE_DIR must name a new directory with an existing parent outside the scorer
+checkout. The system temporary directory must be outside both checkouts.
+
 The opt-in test verifies the revision and clean relevant source inventory.
 It builds a standalone temporary Cargo project with its own workspace, lock
 and target, honors Cargo offline mode, and fails on missing source/cache.

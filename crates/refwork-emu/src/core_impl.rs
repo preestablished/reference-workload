@@ -30,7 +30,7 @@ pub struct RegionBuffers {
     pub wram: &'static mut [u8; 0x20000],
     /// Optional published video RAM; the static core allocates a fallback when absent.
     pub vram: Option<&'static mut [u8; 0x10000]>,
-    /// Cartridge save RAM when available.
+    /// Reserved legacy region; the current core uses cartridge-owned save RAM.
     pub sram: Option<&'static mut [u8]>,
 }
 
@@ -40,12 +40,10 @@ pub struct ScopedRegionBuffers<'a> {
     pub wram: &'a mut [u8; 0x20000],
     /// 64 KiB borrowed video RAM; the caller retains ownership.
     pub vram: &'a mut [u8; 0x10000],
-    /// Cartridge save RAM when the cart has it.
-    pub sram: Option<&'a mut [u8]>,
 }
 
 /// The emulator core. All state lives in plain memory owned by this struct
-/// (D5); everything is allocated in [`Core::new`] (D8).
+/// (D5); construction allocates all internally owned state (D8).
 pub type Core = ScopedCore<'static>;
 
 /// Emulator facade borrowing host-owned buffers for a bounded replay.
@@ -128,23 +126,19 @@ impl Core {
         let vram = regions
             .vram
             .unwrap_or_else(|| Box::leak(Box::new([0; 0x10000])));
-        Self::from_buffers(
+        Ok(Self::from_buffers(
             cart,
             ScopedRegionBuffers {
                 wram: regions.wram,
                 vram,
-                sram: regions.sram,
             },
-        )
+        ))
     }
 }
 
 impl<'a> ScopedCore<'a> {
     /// Construct a bounded host replay borrowing every published memory buffer.
-    pub fn from_buffers(
-        cart: Cartridge,
-        regions: ScopedRegionBuffers<'a>,
-    ) -> Result<Self, CoreError> {
+    pub fn from_buffers(cart: Cartridge, regions: ScopedRegionBuffers<'a>) -> Self {
         regions.wram.fill(WRAM_INIT_BYTE);
         let ppu = Ppu::new(regions.vram);
 
@@ -162,12 +156,12 @@ impl<'a> ScopedCore<'a> {
         // Front buffer (pre-zeroed, D8 — allocated here, never during frame).
         let front: Box<[u8; FB_BYTES]> = Box::new([0u8; FB_BYTES]);
 
-        Ok(Self {
+        Self {
             cpu,
             bus,
             frame: 0,
             front,
-        })
+        }
     }
 
     /// Run exactly one video frame with `pad` (platform bit order,

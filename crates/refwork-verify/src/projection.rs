@@ -1,5 +1,5 @@
 //! Canonical scorer projection and checked, exact frame decoding.
-use refwork_featuremap::{CompareOp, Feature, FeatureMap, FeatureType, Stability};
+use refwork_featuremap::{CompareOp, FeatureMap, FeatureType, Stability};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,11 +15,18 @@ pub struct FrameProjection {
     pub volatile: BTreeMap<String, Value>,
 }
 
+struct Guard {
+    input: usize,
+    op: CompareOp,
+    rhs: i128,
+}
 struct Read {
-    feature: Feature,
+    name: String,
+    stability: Stability,
+    kind: FeatureType,
     start: usize,
     end: usize,
-    guard: Option<usize>,
+    guard: Option<Guard>,
 }
 
 /// A runtime map compiled once; raw stable slices retain authored order.
@@ -129,7 +136,11 @@ impl FrameProjector {
                     return Err(invalid());
                 }
                 guards.insert(index);
-                Some(index)
+                Some(Guard {
+                    input: index,
+                    op: g.op.clone(),
+                    rhs: i128::from(g.value.0),
+                })
             } else {
                 None
             };
@@ -144,7 +155,9 @@ impl FrameProjector {
                 }
             }
             reads.push(Read {
-                feature: f.clone(),
+                name: f.name.clone(),
+                stability: f.stability.clone(),
+                kind: f.feature_type.clone(),
                 start,
                 end,
                 guard,
@@ -181,18 +194,18 @@ impl FrameProjector {
             let bytes = wram
                 .get(r.start..r.end)
                 .ok_or_else(|| ExportError::input("invalid frame image"))?;
-            if r.feature.stability == Stability::Stable {
+            if r.stability == Stability::Stable {
                 canonical.update(bytes);
             }
-            let valid = match (r.guard, &r.feature.valid_when) {
-                (Some(g), Some(guard)) => {
-                    let v = &decoded[&g];
+            let valid = match &r.guard {
+                Some(guard) => {
+                    let v = &decoded[&guard.input];
                     let n = v
                         .as_i64()
                         .map(i128::from)
                         .or_else(|| v.as_u64().map(i128::from))
                         .ok_or_else(invalid)?;
-                    let rhs = i128::from(guard.value.0);
+                    let rhs = guard.rhs;
                     match guard.op {
                         CompareOp::Eq => n == rhs,
                         CompareOp::Ne => n != rhs,
@@ -202,7 +215,7 @@ impl FrameProjector {
                         CompareOp::Ge => n >= rhs,
                     }
                 }
-                _ => true,
+                None => true,
             };
             let value = if !valid {
                 Value::Null
@@ -211,10 +224,10 @@ impl FrameProjector {
             } else {
                 self.decode(i, wram)?
             };
-            if r.feature.stability == Stability::Stable {
-                stable.insert(r.feature.name.clone(), value);
+            if r.stability == Stability::Stable {
+                stable.insert(r.name.clone(), value);
             } else {
-                volatile.insert(r.feature.name.clone(), value);
+                volatile.insert(r.name.clone(), value);
             }
         }
         #[derive(Serialize)]
@@ -259,18 +272,18 @@ impl FrameProjector {
                 if v >> 4 > 9 || v & 15 > 9 {
                     return Err(ExportError {
                         code: 1,
-                        message: format!("decode error for feature {}", r.feature.name),
+                        message: format!("decode error for feature {}", r.name),
                     });
                 }
                 n = n * 100 + u64::from(v >> 4) * 10 + u64::from(v & 15);
             }
             Ok(n.into())
         };
-        Ok(match r.feature.feature_type {
+        Ok(match r.kind {
             U8 | U16le | U32le | Bitflags8 | Bitflags16le | Bitflags32le => unsigned(false).into(),
             U16be | U32be => unsigned(true).into(),
             I8 | I16le | I32le | I16be | I32be => {
-                let n = unsigned(matches!(r.feature.feature_type, I16be | I32be));
+                let n = unsigned(matches!(r.kind, I16be | I32be));
                 let shift = 64 - b.len() * 8;
                 (((n << shift) as i64) >> shift).into()
             }

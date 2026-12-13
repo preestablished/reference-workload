@@ -11,7 +11,18 @@ use std::{
     process::{Command, Output},
 };
 fn map() -> Value {
-    json!({"schema_version":1,"kind":"feature-map","meta":{"name":"synthetic","workload":"metadata_identity_sentinel","game_revision":"synthetic","version":1},"regions":[{"name":"wram","size":131072}],"features":[{"name":"constant","region":"wram","offset":131071,"type":"u8","stability":"stable","semantics":"opaque"},{"name":"tick","region":"wram","offset":16,"type":"u16le","stability":"volatile","semantics":"counter"}]})
+    let counter = include_str!("../../../xtask/asm/synth.s65")
+        .lines()
+        .find(|line| line.starts_with("FRAME_CTR "))
+        .unwrap()
+        .split('$')
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    let counter = usize::from_str_radix(counter, 16).unwrap();
+    json!({"schema_version":1,"kind":"feature-map","meta":{"name":"synthetic","workload":"metadata_identity_sentinel","game_revision":"synthetic","version":1},"regions":[{"name":"wram","size":131072}],"features":[{"name":"constant","region":"wram","offset":131071,"type":"u8","stability":"stable","semantics":"opaque"},{"name":"tick","region":"wram","offset":counter,"type":"u16le","stability":"volatile","semantics":"counter"}]})
 }
 fn bundle(dir: &Path) {
     fs::write(dir.join("cartridge.bin"), xtask::build_synth_rom()).unwrap();
@@ -544,4 +555,89 @@ fn filesystem_operands_preserve_non_unicode_names() {
         .unwrap();
     assert_eq!(summary(&result)["frames"], 3);
     assert_eq!(fs::read_to_string(out).unwrap().lines().count(), 3);
+}
+
+#[test]
+fn staging_directory_cannot_be_the_published_file() {
+    let dir = tempfile::tempdir().unwrap();
+    bundle(dir.path());
+    let out = dir
+        .path()
+        .join(format!(".frame-export-stage-{}-0", std::process::id()));
+    let options = FrameExportOptions {
+        rom: dir.path().join("cartridge.bin"),
+        map: dir.path().join("map.yaml"),
+        padlog: dir.path().join("trace.padlog"),
+        out: out.clone(),
+        frames: 1,
+    };
+    export_frames(&options).unwrap();
+    assert!(out.is_file());
+    assert_eq!(fs::read_to_string(&out).unwrap().lines().count(), 1);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+    #[cfg(unix)]
+    {
+        let linked = FrameExportOptions {
+            out: dir.path().join("linked.rows"),
+            ..options
+        };
+        std::os::unix::fs::symlink(
+            dir.path().join(format!(
+                ".frame-export-stage-{}-1/rows.tmp",
+                std::process::id()
+            )),
+            &linked.out,
+        )
+        .unwrap();
+        assert_eq!(export_frames(&linked).unwrap_err().code, 2);
+        assert!(fs::symlink_metadata(&linked.out)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn help_output_failure_is_an_io_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_refwork-verify"))
+        .args(["frame-export", "--help"])
+        .stdout(fs::File::options().write(true).open("/dev/full").unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stderr, b"frame-export: help I/O error\n");
+    let full = fs::File::options().write(true).open("/dev/full").unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_refwork-verify"))
+        .args(["frame-export", "--help"])
+        .stdout(full.try_clone().unwrap())
+        .stderr(full)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn private_staging_remains_usable_with_a_restrictive_umask() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    bundle(p);
+    let out = p.join("rows");
+    let result = Command::new("sh")
+        .args(["-c", r#"umask 0100; exec "$@""#, "sh"])
+        .arg(env!("CARGO_BIN_EXE_refwork-verify"))
+        .args(["frame-export", "--rom"])
+        .arg(p.join("cartridge.bin"))
+        .arg("--map")
+        .arg(p.join("map.yaml"))
+        .arg("--padlog")
+        .arg(p.join("trace.padlog"))
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(summary(&result)["frames"], 3);
+    assert_eq!(fs::read_to_string(out).unwrap().lines().count(), 3);
+    assert_eq!(fs::read_dir(p).unwrap().count(), 4);
 }

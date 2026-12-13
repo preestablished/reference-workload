@@ -2028,7 +2028,8 @@ fn cmd_frame_export(args: &[std::ffi::OsString]) {
             message: "invalid frame-export arguments".into(),
         };
         if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
-            println!("refwork-verify frame-export --rom <file> --map <yaml> --padlog <padlog> --out <rows.jsonl> [--frames <n>]");
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "refwork-verify frame-export --rom <file> --map <yaml> --padlog <padlog> --out <rows.jsonl> [--frames <n>]").and_then(|()| stdout.flush()).map_err(|_| ExportError { code: 1, message: "help I/O error".into() })?;
             return Ok(());
         }
         let mut flags = BTreeMap::new();
@@ -2073,7 +2074,7 @@ fn cmd_frame_export(args: &[std::ffi::OsString]) {
         Ok(())
     };
     if let Err(error) = run() {
-        eprintln!("frame-export: {error}");
+        let _ = writeln!(std::io::stderr().lock(), "frame-export: {error}");
         process::exit(error.code);
     }
 }

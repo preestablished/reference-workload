@@ -46,7 +46,16 @@ fn differential_against_pinned_scorer() {
             .canonicalize()
             .unwrap();
     let git = |args: &[&str]| {
-        let o = Command::new("git")
+        let mut command = Command::new("git");
+        for (key, _) in
+            std::env::vars_os().filter(|(key, _)| key.as_encoded_bytes().starts_with(b"GIT_"))
+        {
+            command.env_remove(key);
+        }
+        let o = command
+            .args(["-c", "core.fsmonitor=false"])
+            .arg("--no-optional-locks")
+            .arg("--no-replace-objects")
             .arg("-C")
             .arg(&repo)
             .args(args)
@@ -55,12 +64,19 @@ fn differential_against_pinned_scorer() {
         assert!(o.status.success());
         String::from_utf8(o.stdout).unwrap()
     };
+    assert_eq!(
+        PathBuf::from(git(&["rev-parse", "--show-toplevel"]).trim())
+            .canonicalize()
+            .unwrap(),
+        repo
+    );
     assert_eq!(git(&["rev-parse", "HEAD"]).trim(), REV);
     assert!(
         git(&[
             "status",
             "--porcelain",
             "--untracked-files=all",
+            "--ignored=matching",
             "--",
             "Cargo.toml",
             "Cargo.lock",
@@ -72,7 +88,72 @@ fn differential_against_pinned_scorer() {
         .is_empty(),
         "dirty oracle inventory"
     );
-    let scratch = tempfile::tempdir().unwrap();
+    let inventory = git(&[
+        "ls-files",
+        "-v",
+        "--",
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/scorer-features",
+        "crates/scorer-novelty",
+        "crates/scorer-dsl",
+    ]);
+    assert!(
+        inventory.lines().all(|line| line.starts_with("H ")),
+        "oracle inventory has hidden index flags"
+    );
+    // Compare material source bytes with the pinned tree, independent of index/stat caches.
+    let tree = git(&[
+        "ls-tree",
+        "-r",
+        "-z",
+        REV,
+        "--",
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/scorer-features",
+        "crates/scorer-novelty",
+        "crates/scorer-dsl",
+    ]);
+    let verify_contents = || {
+        for entry in tree.split('\0').filter(|entry| !entry.is_empty()) {
+            let (object, path) = entry.split_once('\t').unwrap();
+            let expected = object.split_whitespace().nth(2).unwrap();
+            assert_eq!(
+                git(&["hash-object", "--no-filters", "--", path]).trim(),
+                expected,
+                "oracle source differs from pinned tree"
+            );
+        }
+    };
+    verify_contents();
+    let evidence = std::env::var_os("CANONICAL_ORACLE_EVIDENCE").map(|path| {
+        let path = PathBuf::from(path);
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."))
+            .canonicalize()
+            .unwrap();
+        assert!(
+            !parent.starts_with(&repo),
+            "evidence must be outside oracle checkout"
+        );
+        let path = parent.join(path.file_name().expect("evidence directory name required"));
+        // A fresh directory rejects existing symlink/hard-link destinations before any write.
+        fs::create_dir(&path).expect("evidence directory must be new");
+        path
+    });
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let scratch_parent = std::env::temp_dir().canonicalize().unwrap();
+    assert!(
+        !scratch_parent.starts_with(&repo) && !scratch_parent.starts_with(&workspace),
+        "scratch must be outside both checkouts"
+    );
+    let scratch = tempfile::tempdir_in(scratch_parent).unwrap();
     fs::create_dir(scratch.path().join("src")).unwrap();
     let features = repo.join("crates/scorer-features");
     let novelty = repo.join("crates/scorer-novelty");
@@ -84,6 +165,7 @@ fn differential_against_pinned_scorer() {
     )
     .unwrap();
     let mut child = Command::new("cargo")
+        .current_dir(scratch.path())
         .args(["run", "--quiet", "--manifest-path"])
         .arg(scratch.path().join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", scratch.path().join("target"))
@@ -103,21 +185,28 @@ fn differential_against_pinned_scorer() {
         out.status.success(),
         "oracle build/run failed (check cached dependencies for offline mode)"
     );
+    verify_contents();
+    if let Some(evidence) = evidence {
+        let write = |name: &str, bytes: &[u8]| {
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(evidence.join(name))
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        for file in ["Cargo.lock", "Cargo.toml", "src/main.rs"] {
+            write(
+                &file.replace('/', "_"),
+                &fs::read(scratch.path().join(file)).unwrap(),
+            );
+        }
+        write("output.json", &out.stdout);
+        write("revision.txt", REV.as_bytes());
+    }
     let results: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
     check(&results);
-    if let Some(evidence) = std::env::var_os("CANONICAL_ORACLE_EVIDENCE") {
-        let evidence = PathBuf::from(evidence);
-        fs::create_dir_all(&evidence).unwrap();
-        for file in ["Cargo.lock", "Cargo.toml", "src/main.rs"] {
-            fs::copy(
-                scratch.path().join(file),
-                evidence.join(file.replace('/', "_")),
-            )
-            .unwrap();
-        }
-        fs::write(evidence.join("output.json"), out.stdout).unwrap();
-        fs::write(evidence.join("revision.txt"), REV).unwrap();
-    }
     let golden: Value =
         serde_json::from_str(include_str!("fixtures/canonical-projection/golden.json")).unwrap();
     assert_eq!(serde_json::to_value(&results).unwrap(), golden);
