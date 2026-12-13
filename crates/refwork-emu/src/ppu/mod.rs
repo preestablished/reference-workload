@@ -151,9 +151,9 @@ fn direct_color(palette: u8, palette_group: u8) -> u16 {
 
 /// PPU state: VRAM (the published-region buffer when enabled), CGRAM, OAM,
 /// registers, write latches, and the back buffer.
-pub struct Ppu {
+pub struct Ppu<'a> {
     /// 64 KiB video RAM. Externally owned so it can be published (D7).
-    pub vram: &'static mut [u8; 0x10000],
+    pub vram: &'a mut [u8; 0x10000],
     /// 512-byte palette RAM (256 × BGR555).
     pub cgram: [u8; 512],
     /// 544-byte object attribute memory (512 + 32 high table).
@@ -337,10 +337,10 @@ pub struct Ppu {
     diag_frame_mode1_selected: [u64; 5],
 }
 
-impl Ppu {
+impl<'a> Ppu<'a> {
     /// Power-on state: VRAM/CGRAM/OAM zero-filled (documented constant,
     /// D3), registers at documented reset values, force-blank on.
-    pub fn new(vram: &'static mut [u8; 0x10000]) -> Ppu {
+    pub fn new(vram: &'a mut [u8; 0x10000]) -> Self {
         Ppu {
             vram,
             cgram: [0u8; 512],
@@ -2516,7 +2516,7 @@ mod ppu_tests {
 
     // ── Helper ───────────────────────────────────────────────────────────────
 
-    fn make_ppu() -> Ppu {
+    fn make_ppu() -> Ppu<'static> {
         let vram: &'static mut [u8; 0x10000] = Box::leak(Box::new([0u8; 0x10000]));
         Ppu::new(vram)
     }

@@ -26,20 +26,32 @@ pub enum CoreError {
 /// (zero-copy publication, D7). The harness passes `mmap`-pinned buffers;
 /// tests pass leaked boxes.
 pub struct RegionBuffers {
-    /// 128 KiB work RAM — the core's actual WRAM.
+    /// 128 KiB work RAM published by the harness.
     pub wram: &'static mut [u8; 0x20000],
-    /// 64 KiB video RAM (publish-optional; the core allocates internally
-    /// when `None`).
+    /// Optional published video RAM; the static core allocates a fallback when absent.
     pub vram: Option<&'static mut [u8; 0x10000]>,
-    /// Cartridge save RAM when the cart has it.
+    /// Cartridge save RAM when available.
     pub sram: Option<&'static mut [u8]>,
+}
+
+/// Buffers borrowed for a host replay; their owner reclaims them when replay ends.
+pub struct ScopedRegionBuffers<'a> {
+    /// 128 KiB work RAM — the core's actual WRAM.
+    pub wram: &'a mut [u8; 0x20000],
+    /// 64 KiB borrowed video RAM; the caller retains ownership.
+    pub vram: &'a mut [u8; 0x10000],
+    /// Cartridge save RAM when the cart has it.
+    pub sram: Option<&'a mut [u8]>,
 }
 
 /// The emulator core. All state lives in plain memory owned by this struct
 /// (D5); everything is allocated in [`Core::new`] (D8).
-pub struct Core {
+pub type Core = ScopedCore<'static>;
+
+/// Emulator facade borrowing host-owned buffers for a bounded replay.
+pub struct ScopedCore<'a> {
     cpu: Cpu,
-    bus: SysBus,
+    bus: SysBus<'a>,
     frame: u64,
     /// Completed-frame front buffer (XRGB8888, 256×224, stride 1024).
     front: Box<[u8; FB_BYTES]>,
@@ -111,21 +123,30 @@ pub struct DiagSnapshot {
 }
 
 impl Core {
-    /// Deterministic construction (D3): fills WRAM with the fixed init
-    /// pattern, applies documented power-on register state, runs the CPU
-    /// reset sequence. No I/O of any kind.
-    pub fn new(cart: Cartridge, regions: RegionBuffers) -> Result<Core, CoreError> {
-        // Fill WRAM with the deterministic init pattern (D3).
+    /// Construct the published-region core with the existing static buffer API.
+    pub fn new(cart: Cartridge, regions: RegionBuffers) -> Result<Self, CoreError> {
+        let vram = regions
+            .vram
+            .unwrap_or_else(|| Box::leak(Box::new([0; 0x10000])));
+        Self::from_buffers(
+            cart,
+            ScopedRegionBuffers {
+                wram: regions.wram,
+                vram,
+                sram: regions.sram,
+            },
+        )
+    }
+}
+
+impl<'a> ScopedCore<'a> {
+    /// Construct a bounded host replay borrowing every published memory buffer.
+    pub fn from_buffers(
+        cart: Cartridge,
+        regions: ScopedRegionBuffers<'a>,
+    ) -> Result<Self, CoreError> {
         regions.wram.fill(WRAM_INIT_BYTE);
-
-        // VRAM: use provided buffer or allocate a zeroed 64 KiB box and leak it
-        // (one-time allocation at construction, D8).
-        let vram: &'static mut [u8; 0x10000] = match regions.vram {
-            Some(v) => v,
-            None => Box::leak(Box::new([0u8; 0x10000])),
-        };
-
-        let ppu = Ppu::new(vram);
+        let ppu = Ppu::new(regions.vram);
 
         // Construct SysBus with power-on state.
         let mut bus = SysBus::new(regions.wram, cart, ppu);
@@ -141,7 +162,7 @@ impl Core {
         // Front buffer (pre-zeroed, D8 — allocated here, never during frame).
         let front: Box<[u8; FB_BYTES]> = Box::new([0u8; FB_BYTES]);
 
-        Ok(Core {
+        Ok(Self {
             cpu,
             bus,
             frame: 0,

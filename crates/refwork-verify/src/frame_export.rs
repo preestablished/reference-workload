@@ -1,6 +1,6 @@
-//! Streaming power-on frame export. Operator input is never included in diagnostics.
+//! Streaming power-on frame export. Diagnostics expose only frame and declared feature names.
 pub use crate::projection::{FrameProjection, FrameProjector};
-use refwork_emu::{Cartridge, Core, RegionBuffers, FB_BYTES, WRAM_INIT_BYTE};
+use refwork_emu::{Cartridge, ScopedCore, ScopedRegionBuffers, FB_BYTES, WRAM_INIT_BYTE};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -63,6 +63,9 @@ pub struct FrameExportSummaryV1 {
 /// Reject aliases by resolved name and, on Unix, device/inode identity.
 pub fn reject_alias(out: &Path, inputs: &[&Path]) -> Result<(), ExportError> {
     let resolved = if out.exists() {
+        if !fs::metadata(out).map_err(io_error)?.is_file() {
+            return Err(ExportError::input("invalid output"));
+        }
         out.canonicalize().map_err(io_error)?
     } else {
         out.parent()
@@ -92,26 +95,51 @@ pub fn reject_alias(out: &Path, inputs: &[&Path]) -> Result<(), ExportError> {
     }
     Ok(())
 }
-struct Temporary(PathBuf);
+struct Temporary(Option<PathBuf>);
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
 pub fn export_frames(options: &FrameExportOptions) -> Result<FrameExportSummaryV1, ExportError> {
-    reject_alias(&options.out, &[&options.rom, &options.map, &options.padlog])?;
+    let spelling = options.out.as_os_str().as_encoded_bytes();
+    if spelling.ends_with(b"/") || spelling.ends_with(b"/.") {
+        return Err(ExportError::input("invalid output"));
+    }
+    #[cfg(windows)]
+    if spelling.ends_with(b"\\") || spelling.ends_with(b"\\.") {
+        return Err(ExportError::input("invalid output"));
+    }
+    let parent = options
+        .out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let out = parent.canonicalize().map_err(io_error)?.join(
+        options
+            .out
+            .file_name()
+            .ok_or_else(|| ExportError::input("invalid output"))?,
+    );
+    reject_alias(&out, &[&options.rom, &options.map, &options.padlog])?;
     let projector = FrameProjector::compile(&fs::read(&options.map).map_err(io_error)?)?;
-    let text = fs::read_to_string(&options.padlog).map_err(io_error)?;
-    let script = refwork_script::parse(&text).map_err(|_| ExportError::input("invalid padlog"))?;
+    let bytes = fs::read(&options.padlog).map_err(io_error)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| ExportError::input("invalid padlog"))?;
+    let script = refwork_script::parse(text).map_err(|_| ExportError::input("invalid padlog"))?;
     let cart = Cartridge::from_rom(fs::read(&options.rom).map_err(io_error)?, None)
         .map_err(|_| ExportError::input("invalid cartridge"))?;
-    let regions = RegionBuffers {
-        wram: Box::leak(Box::new([WRAM_INIT_BYTE; 0x20000])),
-        vram: None,
+    let mut wram = Box::new([WRAM_INIT_BYTE; 0x20000]);
+    let mut vram = Box::new([0; 0x10000]);
+    let regions = ScopedRegionBuffers {
+        wram: &mut wram,
+        vram: &mut vram,
         sram: None,
     };
-    let mut core = Core::new(cart, regions).map_err(|_| ExportError::input("invalid cartridge"))?;
+    let mut core = ScopedCore::from_buffers(cart, regions)
+        .map_err(|_| ExportError::input("invalid cartridge"))?;
     let total = if options.frames > 0 {
         options.frames
     } else {
@@ -120,17 +148,26 @@ pub fn export_frames(options: &FrameExportOptions) -> Result<FrameExportSummaryV
     let mut fb = Box::new([0; FB_BYTES]);
     let mut chain = [0; 32];
     let mut attempt = 0u64;
-    let (temp, file) = loop {
-        let path = options.out.with_file_name(format!(
+    let (mut temp, file) = loop {
+        let path = out.with_file_name(format!(
             ".frame-export-{}-{attempt}.tmp",
             std::process::id()
         ));
+        if path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .zip(out.file_name().and_then(|s| s.to_str()))
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        {
+            attempt = attempt.checked_add(1).ok_or_else(|| io_error(()))?;
+            continue;
+        }
         match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
         {
-            Ok(file) => break (Temporary(path), file),
+            Ok(file) => break (Temporary(Some(path)), file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 attempt = attempt.checked_add(1).ok_or_else(|| io_error(()))?
             }
@@ -171,7 +208,8 @@ pub fn export_frames(options: &FrameExportOptions) -> Result<FrameExportSummaryV
     }
     writer.flush().map_err(io_error)?;
     writer.get_ref().sync_all().map_err(io_error)?;
-    fs::rename(&temp.0, &options.out).map_err(io_error)?;
+    fs::rename(temp.0.as_ref().expect("temporary is armed"), &out).map_err(io_error)?;
+    temp.0 = None;
     Ok(FrameExportSummaryV1 {
         schema_version: 1,
         frames: total,

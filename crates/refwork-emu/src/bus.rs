@@ -45,10 +45,10 @@ pub trait Bus {
 
 /// The real system bus. Owns every device; the WRAM buffer is the published
 /// `wram` region (zero-copy publication, D7).
-pub struct SysBus {
-    pub wram: &'static mut [u8; 0x20000],
+pub struct SysBus<'a> {
+    pub wram: &'a mut [u8; 0x20000],
     pub cart: Cartridge,
-    pub ppu: Ppu,
+    pub ppu: Ppu<'a>,
     pub apu: Apu,
     /// Master-clock timestamp the APU has been serviced through. Normal catch-up
     /// advances it to `mclk_total`.
@@ -153,10 +153,10 @@ pub struct SysBus {
     pub diag_first_cc_service_spc_pc: Option<u16>,
 }
 
-impl SysBus {
+impl<'a> SysBus<'a> {
     /// Construct with power-on register state. `wram` is pre-filled by the
     /// caller with the fixed init pattern (D3).
-    pub fn new(wram: &'static mut [u8; 0x20000], cart: Cartridge, ppu: Ppu) -> SysBus {
+    pub fn new(wram: &'a mut [u8; 0x20000], cart: Cartridge, ppu: Ppu<'a>) -> Self {
         SysBus {
             wram,
             cart,
@@ -844,7 +844,7 @@ impl SysBus {
     }
 }
 
-impl Bus for SysBus {
+impl Bus for SysBus<'_> {
     fn read(&mut self, addr: u32) -> u8 {
         let speed = mem_speed(addr, self.fast_rom);
         self.add_mclk(speed);
@@ -1442,7 +1442,7 @@ mod tests {
         Cartridge::from_rom(rom, None).unwrap()
     }
 
-    fn make_test_bus() -> SysBus {
+    fn make_test_bus() -> SysBus<'static> {
         let wram: &'static mut [u8; 0x20000] = Box::leak(Box::new([0u8; 0x20000]));
         let vram: &'static mut [u8; 0x10000] = Box::leak(Box::new([0u8; 0x10000]));
         SysBus::new(wram, make_test_cart(), Ppu::new(vram))
@@ -1810,7 +1810,7 @@ mod tests {
     // Tables live in WRAM bank $7E at $1000 (A-bus reachable); transfer
     // destinations start at wmadd = 0.
 
-    fn make_hdma_bus(table: &[u8]) -> SysBus {
+    fn make_hdma_bus(table: &[u8]) -> SysBus<'static> {
         let wram: &'static mut [u8; 0x20000] = Box::leak(Box::new([0u8; 0x20000]));
         wram[0x1000..0x1000 + table.len()].copy_from_slice(table);
         let vram: &'static mut [u8; 0x10000] = Box::leak(Box::new([0u8; 0x10000]));

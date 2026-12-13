@@ -98,13 +98,27 @@ use std::path::PathBuf;
 use std::process;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args_os: Vec<_> = std::env::args_os().skip(1).collect();
+    if args_os.first().is_some_and(|s| s == "frame-export") {
+        cmd_frame_export(&args_os[1..]);
+        return;
+    }
+    let args = match args_os
+        .into_iter()
+        .map(|s| s.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(args) => args,
+        Err(_) => {
+            eprintln!("invalid arguments");
+            process::exit(2);
+        }
+    };
     if args.is_empty() {
         usage();
         process::exit(1);
     }
     match args[0].as_str() {
-        "frame-export" => cmd_frame_export(&args[1..]),
         "play" => cmd_play(&args[1..]),
         "host-capture-index" => cmd_host_capture_index(&args[1..]),
         "map-check" => cmd_map_check(&args[1..]),
@@ -2005,7 +2019,7 @@ fn load_text(path: &PathBuf) -> String {
     })
 }
 
-fn cmd_frame_export(args: &[String]) {
+fn cmd_frame_export(args: &[std::ffi::OsString]) {
     use refwork_verify::frame_export::{export_frames, ExportError, FrameExportOptions};
     use std::{collections::BTreeMap, io::Write};
     let run = || -> Result<(), ExportError> {
@@ -2013,21 +2027,22 @@ fn cmd_frame_export(args: &[String]) {
             code: 2,
             message: "invalid frame-export arguments".into(),
         };
-        if args == ["--help"] || args == ["-h"] {
+        if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
             println!("refwork-verify frame-export --rom <file> --map <yaml> --padlog <padlog> --out <rows.jsonl> [--frames <n>]");
             return Ok(());
         }
         let mut flags = BTreeMap::new();
         let mut it = args.iter();
-        while let Some(flag) = it.next() {
-            if !["--rom", "--map", "--padlog", "--out", "--frames"].contains(&flag.as_str()) {
+        while let Some(arg) = it.next() {
+            let flag = arg.to_str().ok_or_else(usage)?;
+            if !["--rom", "--map", "--padlog", "--out", "--frames"].contains(&flag) {
                 return Err(usage());
             }
             let value = it
                 .next()
-                .filter(|v| !v.starts_with("--"))
+                .filter(|v| !v.as_encoded_bytes().starts_with(b"--"))
                 .ok_or_else(usage)?;
-            if flags.insert(flag.as_str(), value).is_some() {
+            if flags.insert(flag, value).is_some() {
                 return Err(usage());
             }
         }
@@ -2039,9 +2054,8 @@ fn cmd_frame_export(args: &[String]) {
             out: required("--out")?,
             frames: flags
                 .get("--frames")
-                .map(|v| v.parse())
-                .transpose()
-                .map_err(|_| usage())?
+                .map(|v| v.to_str().ok_or_else(usage)?.parse().map_err(|_| usage()))
+                .transpose()?
                 .unwrap_or(0),
         })?;
         let mut stdout = std::io::stdout().lock();

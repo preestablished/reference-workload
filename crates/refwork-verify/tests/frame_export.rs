@@ -16,7 +16,7 @@ fn map() -> Value {
 fn bundle(dir: &Path) {
     fs::write(dir.join("cartridge.bin"), xtask::build_synth_rom()).unwrap();
     fs::write(dir.join("map.yaml"), serde_json::to_vec(&map()).unwrap()).unwrap();
-    fs::write(dir.join("trace.padlog"), "padlog v1\n0000\n0000\n0000\n").unwrap();
+    fs::write(dir.join("trace.padlog"), "padlog v1\n0001\n0080\n0400\n").unwrap();
 }
 fn cli(dir: &Path, output: &Path, extra: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_refwork-verify"))
@@ -350,11 +350,10 @@ fn aliases_and_private_failures_preserve_inputs_and_old_output() {
         assert_eq!(cli(p, &out, &extra).status.code(), Some(2));
     }
     assert_eq!(fs::read(&out).unwrap(), b"old output");
-    // Decode failure is runtime category, contextual but without the masked payload.
+    // A missing output parent is an I/O failure before replay.
     let mut m = base;
     m["features"][0]["type"] = json!("bcd8");
     fs::write(p.join("map.yaml"), serde_json::to_vec(&m).unwrap()).unwrap();
-    // Synthetic untouched RAM is valid BCD (0x55), so use an invalid initialized field via arbitrary-WRAM seam above.
     let options = FrameExportOptions {
         rom: p.join("cartridge.bin"),
         map: p.join("map.yaml"),
@@ -362,7 +361,9 @@ fn aliases_and_private_failures_preserve_inputs_and_old_output() {
         out: p.join("absent").join("rows"),
         frames: 1,
     };
-    assert_eq!(export_frames(&options).unwrap_err().code, 1);
+    let err = export_frames(&options).unwrap_err();
+    assert_eq!(err.code, 1);
+    assert_eq!(err.message, "frame export I/O error");
 }
 
 #[test]
@@ -396,4 +397,151 @@ fn runtime_fault_and_bcd_failures_preserve_output_and_remove_temporaries() {
         .file_name()
         .to_string_lossy()
         .starts_with(".frame-export")));
+}
+
+#[test]
+fn temporary_names_never_own_the_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    bundle(dir.path());
+    let out = dir
+        .path()
+        .join(format!(".frame-export-{}-0.tmp", std::process::id()));
+    let summary = export_frames(&FrameExportOptions {
+        rom: dir.path().join("cartridge.bin"),
+        map: dir.path().join("map.yaml"),
+        padlog: dir.path().join("trace.padlog"),
+        out: out.clone(),
+        frames: 1,
+    })
+    .unwrap();
+    assert_eq!(summary.frames, 1);
+    assert_eq!(fs::read_to_string(out).unwrap().lines().count(), 1);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+#[test]
+fn invalid_text_and_output_types_fail_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    bundle(dir.path());
+    let out = dir.path().join("rows");
+    fs::write(&out, b"old output").unwrap();
+    fs::write(dir.path().join("trace.padlog"), b"padlog v1\n\xff\n").unwrap();
+    let result = cli(dir.path(), &out, &[]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    assert_eq!(fs::read(&out).unwrap(), b"old output");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("invalid padlog"));
+    bundle(dir.path());
+    assert_eq!(cli(dir.path(), dir.path(), &[]).status.code(), Some(2));
+    for spelling in [
+        format!("{}/.", out.display()),
+        format!("{}/", out.display()),
+    ] {
+        assert_eq!(
+            cli(dir.path(), Path::new(&spelling), &[]).status.code(),
+            Some(2)
+        );
+        assert_eq!(fs::read(&out).unwrap(), b"old output");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let result = Command::new(env!("CARGO_BIN_EXE_refwork-verify"))
+            .arg("frame-export")
+            .arg(std::ffi::OsString::from_vec(
+                b"private-argument-\xff".to_vec(),
+            ))
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("private-argument"));
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("panicked"));
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn original_hex_literals_and_signed_guard_boundaries_are_checked() {
+    for literal in ["0x+8", "0x-1", "0X+8", "0x"] {
+        let mut m = map();
+        m["features"][0]["offset"] = json!(literal);
+        assert!(FrameProjector::compile(&serde_json::to_vec(&m).unwrap()).is_err());
+    }
+    let mut m = map();
+    m["features"] = json!([
+        {"name":"source","region":"wram","offset":0,"type":"i8","stability":"stable","semantics":"opaque"},
+        {"name":"guarded","region":"wram","offset":1,"type":"u8","stability":"stable","semantics":"opaque","valid_when":{"feature":"source","op":"gt","value":i64::MIN}}
+    ]);
+    for (op, expected) in [
+        ("gt", json!(42)),
+        ("lt", Value::Null),
+        ("eq", Value::Null),
+        ("ne", json!(42)),
+    ] {
+        m["features"][1]["valid_when"]["op"] = json!(op);
+        let projector = FrameProjector::compile(&serde_json::to_vec(&m).unwrap()).unwrap();
+        let row = projector.project_wram(&[128, 42]).unwrap();
+        assert_eq!(row.stable["source"], -128);
+        assert_eq!(row.stable["guarded"], expected);
+    }
+    m["features"][1]["valid_when"]["value"] = json!("0x-1");
+    assert!(FrameProjector::compile(&serde_json::to_vec(&m).unwrap()).is_err());
+}
+
+#[test]
+fn extension_holds_a_pad_that_changes_synthetic_replay_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    bundle(p);
+    let mut rom = xtask::build_synth_rom();
+    // Enter native mode, repeatedly latch/read one controller bit and store it.
+    let program = [
+        0x78, 0x18, 0xfb, 0xe2, 0x20, 0xa9, 0x01, 0x8d, 0x16, 0x40, 0x9c, 0x16, 0x40, 0xad, 0x16,
+        0x40, 0x8d, 0x00, 0x00, 0x4c, 0x05, 0x80,
+    ];
+    rom[..program.len()].copy_from_slice(&program);
+    fs::write(p.join("cartridge.bin"), rom).unwrap();
+    let out = p.join("rows");
+    fs::write(p.join("trace.padlog"), "padlog v1\n0fff\n").unwrap();
+    let held = summary(&cli(p, &out, &["--frames", "3"]));
+    fs::write(p.join("trace.padlog"), "padlog v1\n0fff\n0fff\n0fff\n").unwrap();
+    assert_eq!(held, summary(&cli(p, &out, &[])));
+    fs::write(p.join("trace.padlog"), "padlog v1\n0fff\n0000\n0000\n").unwrap();
+    assert_ne!(
+        held["chain_hash"],
+        summary(&cli(p, &out, &[]))["chain_hash"]
+    );
+}
+
+#[test]
+fn short_frame_image_is_distinct_from_map_validation() {
+    let projector = FrameProjector::compile(&serde_json::to_vec(&map()).unwrap()).unwrap();
+    let error = projector.project_wram(&[]).unwrap_err();
+    assert_eq!(error.code, 2);
+    assert_eq!(error.message, "invalid frame image");
+}
+
+#[cfg(unix)]
+#[test]
+fn filesystem_operands_preserve_non_unicode_names() {
+    use std::os::unix::ffi::OsStringExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path();
+    bundle(p);
+    let rom = p.join(std::ffi::OsString::from_vec(b"synthetic-\xff.bin".to_vec()));
+    fs::rename(p.join("cartridge.bin"), &rom).unwrap();
+    let out = p.join(std::ffi::OsString::from_vec(b"rows-\xff.jsonl".to_vec()));
+    let result = Command::new(env!("CARGO_BIN_EXE_refwork-verify"))
+        .args(["frame-export", "--rom"])
+        .arg(rom)
+        .arg("--map")
+        .arg(p.join("map.yaml"))
+        .arg("--padlog")
+        .arg(p.join("trace.padlog"))
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert_eq!(summary(&result)["frames"], 3);
+    assert_eq!(fs::read_to_string(out).unwrap().lines().count(), 3);
 }

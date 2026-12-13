@@ -85,3 +85,6 @@ cargo run --locked -p refwork-verify --example frame_export_fixture -- "$TRACE_F
 
 The destination must not exist. See the canonical-vector fixture README for
 the independent oracle command.
+
+Inputs and the output parent directory must remain quiescent during export.
+Library replay uses scoped work/video buffers reclaimed on success and failure.

@@ -59,6 +59,7 @@ impl FrameProjector {
                         || value
                             .as_str()
                             .and_then(|s| s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")))
+                            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit()))
                             .and_then(|s| i64::from_str_radix(s, 16).ok())
                             .is_some();
                     if !valid {
@@ -177,7 +178,9 @@ impl FrameProjector {
         let mut stable = BTreeMap::new();
         let mut volatile = BTreeMap::new();
         for (i, r) in self.reads.iter().enumerate() {
-            let bytes = wram.get(r.start..r.end).ok_or_else(invalid)?;
+            let bytes = wram
+                .get(r.start..r.end)
+                .ok_or_else(|| ExportError::input("invalid frame image"))?;
             if r.feature.stability == Stability::Stable {
                 canonical.update(bytes);
             }
@@ -239,7 +242,9 @@ impl FrameProjector {
 
     fn decode(&self, index: usize, wram: &[u8]) -> Result<Value, ExportError> {
         let r = &self.reads[index];
-        let b = wram.get(r.start..r.end).ok_or_else(invalid)?;
+        let b = wram
+            .get(r.start..r.end)
+            .ok_or_else(|| ExportError::input("invalid frame image"))?;
         use FeatureType::*;
         let unsigned = |big: bool| -> u64 {
             if big {
