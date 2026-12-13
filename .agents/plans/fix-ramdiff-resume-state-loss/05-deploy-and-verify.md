@@ -47,7 +47,7 @@ be brought forward too.
    no display is needed; a fully successful resume ends with a window-open
    error, which is the expected terminal state headless):
 
-   a. **Truncated session is refused.** Copy `~/m6-private/ramdiff/discovery-01`
+   a. **Truncated session is refused.** Copy `<private-root>/ramdiff/discovery-01`
       to the scratchpad and run the deployed binary:
       ```
       ramdiff record --interactive --resume --rom <the ROM> --session <copy>

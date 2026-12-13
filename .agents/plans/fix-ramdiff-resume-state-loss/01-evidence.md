@@ -1,6 +1,6 @@
 # Evidence log (diagnosis, 2026-07-15)
 
-All paths under `~/m6-private/ramdiff/`. The emulator is deterministic by
+All paths under `<private-root>/ramdiff/`. The emulator is deterministic by
 design (`Core::new` is documented "Deterministic construction (D3) … No I/O of
 any kind"; no `SystemTime`/`Instant`/`rand` anywhere in `refwork-emu/src`), so
 replaying the same pad sequence on the same binary must reproduce the state.
