@@ -54,3 +54,7 @@ pub use phase4_score_plan::{write_phase4_score_plan, ScorePlanOptions, ScorePlan
 pub use phase4_trace::{emit_phase4_trace, TraceOptions, TraceReport};
 pub use play::{PlayOptions, PlayReport};
 pub use redaction_scan::{scan_redactions, RedactionScanOptions, RedactionScanReport};
+
+pub mod frame_export;
+mod projection;
+pub use frame_export::{FrameProjection, FrameProjector};

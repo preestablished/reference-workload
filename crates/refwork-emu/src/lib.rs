@@ -35,7 +35,7 @@ mod ppu;
 mod timing;
 
 pub use cart::Cartridge;
-pub use core_impl::{Core, CoreError, RegionBuffers};
+pub use core_impl::{Core, CoreError, RegionBuffers, ScopedCore, ScopedRegionBuffers};
 pub use fault::{Fault, FrameFlags};
 pub use timing::{FB_BYTES, FB_HEIGHT, FB_STRIDE, FB_WIDTH};
 
